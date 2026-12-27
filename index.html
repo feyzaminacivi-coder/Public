@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yıldız Odak</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-tflite@0.0.1-alpha.10/dist/tf-tflite.min.js"></script>
+<style>
+  body{margin:0;min-height:100vh;font-family:system-ui,sans-serif;color:#e8eeff;background:radial-gradient(circle at 50% 0,#14265a,#050814 55%,#000)}
+  main{max-width:1000px;margin:auto;padding:20px;display:flex;flex-wrap:wrap;gap:16px}
+  h1{width:100%;margin:0;font-weight:600}
+  section{background:#0b1230cc;border:1px solid #24346e;border-radius:16px;padding:14px}
+  #gok{flex:3 1 480px} #yan{flex:1 1 240px}
+  canvas,video{width:100%;border-radius:12px;background:#02040c}
+  video{border:2px solid #3b55b5;transform:scaleX(-1)}
+  button,input{border:0;border-radius:8px;padding:10px 12px;margin:4px 0;width:100%;box-sizing:border-box}
+  button{background:#2c46a8;color:#fff;cursor:pointer}
+  #durum{font-weight:600}
+</style>
+</head>
+<body>
+<main>
+  <h1>✦ Yıldız Odak</h1>
+  <section id="gok">
+    <canvas id="c" width="800" height="560"></canvas>
+    <h2 id="ad">Gizli takımyıldız</h2>
+    <p id="bilgi">Odaklandıkça yıldızlar yanacak. Tamamlanınca adı ve hikâyesi açılır.</p>
+  </section>
+  <section id="yan">
+    <video id="v" muted playsinline></video>
+    <p id="durum">Başlamak için düğmeye bas.</p>
+    <button id="basla">Başlat</button>
+    <button id="deneme">Modelsiz dene</button>
+    <button id="sonraki" hidden>Sonraki takımyıldız</button>
+    <p id="sayac"></p>
+    <p id="koleksiyon">Koleksiyon: henüz boş</p>
+  </section>
+</main>
+<script>
+const MODEL = "model_unquant.tflite";   // bu dosya index.html ile aynı klasörde olmalı
+const SURE = 60;          // bir takımyıldız için gereken odak süresi (saniye)
+
+// Her yıldız: [sağ açıklık (saat), dik açıklık (derece)] yani gökyüzündeki gerçek konumu
+const TAKIM = [
+ {ad:"Avcı (Orion)", y:[[5.92,7.4],[5.42,6.35],[5.53,-.3],[5.6,-1.2],[5.68,-1.94],[5.8,-9.67],[5.24,-8.2]],
+  c:[[0,1],[0,4],[1,2],[2,3],[3,4],[4,5],[2,6],[5,6]],
+  b:"Kış akşamlarında kolayca görülür. Ortadaki üç yıldız avcının kuşağıdır. Betelgeuse kızıl, Rigel mavi-beyaz bir dev yıldızdır; renk farkı sıcaklık farkından gelir."},
+ {ad:"Büyük Kepçe (Büyük Ayı’nın parçası)", y:[[11.06,61.75],[11.03,56.38],[11.9,53.69],[12.26,57.03],[12.9,55.96],[13.4,54.93],[13.79,49.31]],
+  c:[[0,1],[1,2],[2,3],[3,0],[3,4],[4,5],[5,6]],
+  b:"Kepçenin ağzındaki iki yıldızı birleştiren çizgiyi yaklaşık beş kat uzatırsan Kutup Yıldızı’nı, yani kuzeyi bulursun."},
+ {ad:"Kraliçe (Cassiopeia)", y:[[.15,59.15],[.68,56.54],[.95,60.72],[1.43,60.24],[1.91,63.67]],
+  c:[[0,1],[1,2],[2,3],[3,4]],
+  b:"W harfine benzer. Kutup Yıldızı’na göre Büyük Kepçe’nin karşı tarafındadır. Adını mitolojideki bir kraliçeden alır."},
+ {ad:"Kuğu (Cygnus)", y:[[20.69,45.28],[20.37,40.26],[19.51,27.96],[19.75,45.13],[20.77,33.97]],
+  c:[[0,1],[1,2],[3,1],[1,4]],
+  b:"“Kuzey Haçı” diye de bilinir. En parlak yıldızı Deneb; Vega ve Altair ile birlikte Yaz Üçgeni’ni oluşturur."}
+];
+
+const $ = id => document.getElementById(id);
+const ctx = $("c").getContext("2d");
+const arka = Array.from({length:120}, () => [Math.random()*800, Math.random()*560, Math.random()*1.3]);
+let no = 0, gecen = 0, toplam = 0, model = null, deneme = false, calisiyor = false, ses, son, mesgul = false;
+
+function ciz() {
+  const t = TAKIM[no], orta = t.y.reduce((s, y) => s + y[1], 0) / t.y.length;
+  const ham = t.y.map(([ra, dec]) => [-ra * 15 * Math.cos(orta * Math.PI / 180), -dec]);
+  const xs = ham.map(p => p[0]), ys = ham.map(p => p[1]);
+  const gen = Math.max(...xs) - Math.min(...xs), yuk = Math.max(...ys) - Math.min(...ys);
+  const olcek = Math.min(640 / gen, 420 / yuk);
+  const P = ham.map(p => [80 + (640 - gen*olcek)/2 + (p[0] - Math.min(...xs))*olcek,
+                          70 + (420 - yuk*olcek)/2 + (p[1] - Math.min(...ys))*olcek]);
+  const yanan = Math.floor(Math.min(gecen / SURE, 1) * P.length);
+  ctx.clearRect(0, 0, 800, 560);
+  ctx.fillStyle = "#5566aa";
+  for (const [x, y, r] of arka) { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+  ctx.strokeStyle = "#7f9cff"; ctx.lineWidth = 2;
+  for (const [a, b] of t.c) if (a < yanan && b < yanan) {
+    ctx.beginPath(); ctx.moveTo(...P[a]); ctx.lineTo(...P[b]); ctx.stroke();
+  }
+  P.forEach(([x, y], i) => {
+    ctx.shadowBlur = i < yanan ? 25 : 0; ctx.shadowColor = "#bcd0ff";
+    ctx.fillStyle = i < yanan ? "#fff" : "#26345f";
+    ctx.beginPath(); ctx.arc(x, y, i < yanan ? 7 : 4, 0, 7); ctx.fill();
+  });
+  ctx.shadowBlur = 0;
+}
+
+function melodi() {
+  [523, 659, 784, 1046].forEach((f, i) => {
+    const o = ses.createOscillator(), g = ses.createGain(), t = ses.currentTime + i * .18;
+    o.frequency.value = f; g.gain.setValueAtTime(.25, t); g.gain.exponentialRampToValueAtTime(.001, t + 1.2);
+    o.connect(g); g.connect(ses.destination); o.start(t); o.stop(t + 1.2);
+  });
+}
+
+async function adim() {
+  if (!calisiyor || mesgul) return;
+  mesgul = true;
+  let odakli = true, yazi = "Deneme modu: kamera kontrol etmiyor";
+  if (!deneme) {
+    const p = tf.tidy(() => {
+      const v = $("v"), k = Math.min(v.videoWidth, v.videoHeight);
+      const kare = tf.browser.fromPixels(v)
+        .slice([(v.videoHeight - k) >> 1, (v.videoWidth - k) >> 1, 0], [k, k, 3]);   // ortadan kare kırp
+      const girdi = tf.image.resizeBilinear(kare, [224, 224]).toFloat().div(127.5).sub(1).expandDims(0);
+      return Array.from(model.predict(girdi).dataSync());   // [odaklı, dağınık, 3. kişi]
+    });
+    const en = p.indexOf(Math.max(...p));
+    odakli = en === 0;
+    yazi = odakli ? "🟢 Odaklısın" : en === 2 ? "🔴 Gizlilik: 3. kişi" : "🟠 Dikkatin dağıldı";
+  }
+  const simdi = performance.now(), delta = (simdi - son) / 1000; son = simdi;
+  if (gecen < SURE) {
+    gecen = odakli ? gecen + delta : Math.max(0, gecen - delta / 2);
+    if (odakli) toplam += delta;
+    if (gecen >= SURE) tamamla();
+  }
+  $("durum").textContent = yazi;
+  $("sayac").textContent = `Toplam odak: ${Math.floor(toplam)} sn · Harita: %${Math.min(100, Math.floor(gecen / SURE * 100))}`;
+  ciz(); mesgul = false;
+}
+
+const bitenler = [];
+function tamamla() {
+  const t = TAKIM[no];
+  $("ad").textContent = t.ad; $("bilgi").textContent = t.b;
+  if (!bitenler.includes(t.ad)) bitenler.push(t.ad);
+  $("koleksiyon").textContent = "Koleksiyon: " + bitenler.join(", ");
+  $("sonraki").hidden = false; melodi();
+}
+
+async function baslat(denemeMi) {
+  try {
+    ses = ses || new AudioContext();
+    deneme = denemeMi;
+    if (!deneme) {
+      $("durum").textContent = "Model yükleniyor…";
+      tflite.setWasmPath("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-tflite@0.0.1-alpha.10/dist/");
+      model = model || await tflite.loadTFLiteModel(MODEL);
+    }
+    $("v").srcObject = $("v").srcObject || await navigator.mediaDevices.getUserMedia({video:true});
+    await $("v").play();
+    son = performance.now(); calisiyor = true;
+  } catch (e) {
+    $("durum").textContent = "Açılamadı: kamera iznini ve model dosyasını kontrol et.";
+  }
+}
+
+$("basla").onclick = () => baslat(false);
+$("deneme").onclick = () => baslat(true);
+$("sonraki").onclick = () => {
+  no = (no + 1) % TAKIM.length; gecen = 0; son = performance.now(); $("sonraki").hidden = true;
+  $("ad").textContent = "Gizli takımyıldız"; $("bilgi").textContent = "Odaklan ve yıldızları yak."; ciz();
+};
+ciz(); setInterval(adim, 300);
+</script>
+</body>
+</html>
